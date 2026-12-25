@@ -47,5 +47,8 @@ class Property(models.Model):
 
     updated_at = models.DateTimeField(auto_now=True)
 
+    embedding = models.JSONField(null=True, blank=True, editable=False)
+    embedding_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
+
     def __str__(self):
         return self.property_name

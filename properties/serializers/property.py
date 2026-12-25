@@ -3,6 +3,6 @@ from properties.models.property import Property
 
 class PropertySerializer(serializers.ModelSerializer):
     class Meta:
-        model=Property
-        fields='__all__'
-        read_only_fields = ['owner', 'created_at', 'updated_at']
+        model = Property
+        exclude = ("embedding", "embedding_hash")
+        read_only_fields = ("owner", "created_at", "updated_at")

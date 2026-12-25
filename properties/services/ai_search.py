@@ -2,7 +2,8 @@ import logging
 import os
 import time
 from typing import Literal, Optional
-
+from properties.services.embeddings import EmbeddingError, embed_query
+from properties.services.semantic_search import DEFAULT_MIN_SCORE, rank_by_similarity
 from django.db.models import Q
 from google import genai
 from google.genai import errors, types
@@ -122,7 +123,7 @@ def _call_llm(user_text: str, max_attempts: int = 3) -> str:
     raise AISearchError("AI service is unavailable. Please try again.")
 
 
-def extract_filters(user_text: str) -> PropertySearchFilters:
+def extract_filters(user_text: str, allow_empty: bool = False) -> PropertySearchFilters:
     """Sentence -> validated filters."""
     raw = _call_llm(user_text)
     try:
@@ -131,7 +132,7 @@ def extract_filters(user_text: str) -> PropertySearchFilters:
         logger.error("Invalid LLM output: %s | raw=%s", exc, raw)
         raise AISearchError("Could not understand the search. Please rephrase.", status_code=422)
 
-    if filters.is_empty():
+    if filters.is_empty() and not allow_empty:
         raise AISearchError(
             "Please describe the property you want, for example: 2 BHK in Baner under 25k.",
             status_code=400,
@@ -175,6 +176,7 @@ def unsupported_filters(filters: PropertySearchFilters) -> list:
 class AISearchService:
     @staticmethod
     def search(queryset, user_text: str):
+        """Filters only (Day 3)."""
         filters = extract_filters(user_text)
         ignored = unsupported_filters(filters)
         asked = filters.model_dump(exclude_none=True)
@@ -187,3 +189,36 @@ class AISearchService:
             )
 
         return filters, ignored, queryset.filter(build_q(filters))
+
+    @staticmethod
+    def hybrid_search(queryset, user_text: str, limit: int = 20):
+        """Filters decide WHAT is allowed. Meaning decides the ORDER.
+
+        Returns (filters, ignored_filters, ranked, mode). ranked is a list of
+        (score, property); score is None when a property has no embedding yet.
+        """
+        filters = extract_filters(user_text, allow_empty=True)
+        ignored = unsupported_filters(filters)
+        asked = filters.model_dump(exclude_none=True)
+        has_hard_filters = len(asked) > len(ignored)
+
+        candidates = queryset.filter(build_q(filters))
+
+        try:
+            query_vector = embed_query(user_text)
+        except EmbeddingError:
+            if not has_hard_filters:
+                raise AISearchError("Search is temporarily unavailable. Please try again.")
+            # Meaning search is down, so fall back to the exact filters only
+            fallback = [(None, prop) for prop in list(candidates[:limit])]
+            return filters, ignored, fallback, "filters_only"
+
+        ranked = rank_by_similarity(
+            candidates,
+            query_vector,
+            min_score=-1.0 if has_hard_filters else DEFAULT_MIN_SCORE,
+            limit=limit,
+            keep_unscored=has_hard_filters,
+        )
+        mode = "filters+meaning" if has_hard_filters else "meaning"
+        return filters, ignored, ranked, mode
